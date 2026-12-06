@@ -1,6 +1,7 @@
 {
   "name": "smart-ledger-baas-payment-orchestrator",
   "private": true,
+  "license": "UNLICENSED",
   "workspaces": [
     "api",
     "web"
