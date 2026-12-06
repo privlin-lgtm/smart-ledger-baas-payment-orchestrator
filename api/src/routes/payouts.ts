@@ -4,6 +4,7 @@ import { createPayoutSchema, payoutWebhookSchema } from '../schemas.js';
 import { getSystemAccountId } from '../lib/systemAccounts.js';
 import { applyPayoutOutcome, scheduleSimulatedSettlement } from '../lib/payoutSettlement.js';
 import { parsePagination } from '../lib/pagination.js';
+import { holdIdempotencyKey } from '../lib/idempotency.js';
 
 export async function payoutRoutes(app: FastifyInstance) {
   // Requests a payout: holds the funds immediately (source account -> Payouts Clearing,
@@ -36,14 +37,18 @@ export async function payoutRoutes(app: FastifyInstance) {
     // here would leave open under concurrent requests.
     const clearingAccountId = getSystemAccountId('Payouts Clearing');
     const { data: holdTransactionId, error: rpcError } = await supabase.rpc('post_guarded_debit', {
-      p_idempotency_key: `${idempotencyKey}:hold`,
+      p_idempotency_key: holdIdempotencyKey('payout', idempotencyKey),
       p_description: description ?? `Payout hold for ${accountId}`,
       p_debit_account_id: accountId,
       p_credit_account_id: clearingAccountId,
       p_amount_cents: amountCents,
     });
     if (rpcError) {
-      const status = rpcError.message.includes('insufficient_funds') ? 400 : 422;
+      const status = rpcError.message.includes('insufficient_funds')
+        ? 400
+        : rpcError.message.includes('idempotency_key_conflict')
+          ? 409
+          : 422;
       return reply.code(status).send({ error: rpcError.message });
     }
 

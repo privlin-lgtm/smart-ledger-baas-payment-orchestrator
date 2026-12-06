@@ -8,6 +8,14 @@ import { z } from 'zod';
 const MAX_AMOUNT_CENTS = 100_000_000_00;
 const amountCentsSchema = z.number().int().positive().max(MAX_AMOUNT_CENTS);
 
+// ':' is reserved for the keys the API derives from a caller key (see lib/idempotency.ts),
+// so a caller-chosen key can never collide with one of them.
+const idempotencyKeySchema = z
+  .string()
+  .min(1)
+  .max(200)
+  .regex(/^[^:]+$/, { message: 'idempotencyKey may not contain ":" (reserved for derived keys)' });
+
 export const createAccountSchema = z.object({
   name: z.string().min(1).max(200),
   type: z.enum(['platform', 'supplier', 'business']),
@@ -20,7 +28,7 @@ export const splitSchema = z.object({
 });
 
 export const splitPaymentSchema = z.object({
-  idempotencyKey: z.string().min(1).max(200),
+  idempotencyKey: idempotencyKeySchema,
   description: z.string().max(500).optional(),
   sourceAccountId: z.guid(),
   amountCents: amountCentsSchema,
@@ -28,7 +36,7 @@ export const splitPaymentSchema = z.object({
 });
 
 export const createPayoutSchema = z.object({
-  idempotencyKey: z.string().min(1).max(200),
+  idempotencyKey: idempotencyKeySchema,
   accountId: z.guid(),
   amountCents: amountCentsSchema,
   description: z.string().max(500).optional(),
@@ -40,13 +48,13 @@ export const payoutWebhookSchema = z.object({
 });
 
 export const issueCardSchema = z.object({
-  idempotencyKey: z.string().min(1).max(200),
+  idempotencyKey: idempotencyKeySchema,
   accountId: z.guid(),
   spendLimitCents: amountCentsSchema.optional(),
 });
 
 export const authorizeCardSchema = z.object({
-  idempotencyKey: z.string().min(1).max(200),
+  idempotencyKey: idempotencyKeySchema,
   amountCents: amountCentsSchema,
   merchant: z.string().min(1).max(200),
 });

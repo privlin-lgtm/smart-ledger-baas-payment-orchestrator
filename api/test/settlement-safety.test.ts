@@ -210,6 +210,28 @@ describe('idempotency key namespaces', () => {
     expect(res.statusCode).toBe(400);
   });
 
+  it('a split payment replayed with the same key but a different amount is refused with 409', async () => {
+    const funder = await createAccount(app, 'business');
+    const recipient = await createAccount(app, 'supplier');
+    const key = uniqueKey('replay-different-body');
+    const body = (amountCents: number) => ({
+      idempotencyKey: key,
+      sourceAccountId: funder.id,
+      amountCents,
+      splits: [{ accountId: recipient.id, amountCents }],
+    });
+
+    const first = await app.inject({ method: 'POST', url: '/api/payments/split', headers: authHeaders(), payload: body(500) });
+    expect(first.statusCode).toBe(201);
+    const same = await app.inject({ method: 'POST', url: '/api/payments/split', headers: authHeaders(), payload: body(500) });
+    expect(same.statusCode).toBe(201);
+    expect(same.json().transactionId).toBe(first.json().transactionId);
+
+    const different = await app.inject({ method: 'POST', url: '/api/payments/split', headers: authHeaders(), payload: body(900) });
+    expect(different.statusCode).toBe(409);
+    expect(await balanceOf(app, recipient.id)).toBe(500);
+  });
+
   it('post_guarded_debit refuses to reuse a key that belongs to a different transaction', async () => {
     const empty = await createAccount(app, 'supplier');
     const funder = await createAccount(app, 'business');

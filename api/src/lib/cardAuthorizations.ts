@@ -1,6 +1,6 @@
 import { supabase } from '../supabase.js';
 import { getSystemAccountId } from './systemAccounts.js';
-import { settleOpenRecord } from './ledgerSettlement.js';
+import { holdIdempotencyKey } from './idempotency.js';
 
 export function generateSimulatedCardDetails() {
   const now = new Date();
@@ -79,7 +79,7 @@ export async function authorizeCard(
   // can't both read the same starting balance and both post.
   const holdAccountId = getSystemAccountId('Card Holds');
   const { data: holdTransactionId, error: rpcError } = await supabase.rpc('post_guarded_debit', {
-    p_idempotency_key: `${input.idempotencyKey}:hold`,
+    p_idempotency_key: holdIdempotencyKey('card-auth', input.idempotencyKey),
     p_description: `Card authorization at ${input.merchant}`,
     p_debit_account_id: card.account_id,
     p_credit_account_id: holdAccountId,
@@ -87,6 +87,7 @@ export async function authorizeCard(
   });
   if (rpcError) {
     if (rpcError.message.includes('insufficient_funds')) return decline('insufficient_funds');
+    if (rpcError.message.includes('idempotency_key_conflict')) return { error: rpcError.message, status: 409 };
     return { error: rpcError.message, status: 422 };
   }
 
@@ -107,74 +108,32 @@ export async function authorizeCard(
   return { authorization, status: 201 };
 }
 
-// Idempotent: an authorization no longer in 'authorized' is left untouched and its current
-// row returned, so a duplicate capture call can't double-settle or re-release funds.
-export async function captureAuthorization(
+// Idempotent and race-safe: settle_card_authorization locks the authorization row, and one
+// no longer 'authorized' is returned unchanged with nothing posted. So a duplicate capture, or
+// a capture racing a reverse, can never double-settle or both settle and release the hold.
+async function settleAuthorization(
+  authorizationId: string,
+  action: 'capture' | 'reverse',
+  captureAmountCents?: number,
+): Promise<AuthorizationRow | null | { error: string }> {
+  const { data, error } = await supabase
+    .rpc('settle_card_authorization', {
+      p_authorization_id: authorizationId,
+      p_action: action,
+      p_capture_amount_cents: captureAmountCents ?? null,
+    })
+    .maybeSingle<AuthorizationRow>();
+  if (error) return { error: error.message.replace(/^capture_amount_invalid: /, '') };
+  return data ?? null;
+}
+
+export function captureAuthorization(
   authorizationId: string,
   captureAmountCents?: number,
 ): Promise<AuthorizationRow | null | { error: string }> {
-  const { data: auth, error: fetchError } = await supabase
-    .from('card_authorizations')
-    .select('id, idempotency_key, card_id, account_id, amount_cents, status')
-    .eq('id', authorizationId)
-    .maybeSingle<AuthorizationRow>();
-  if (fetchError) return { error: fetchError.message };
-  if (!auth) return null;
-  if (auth.status !== 'authorized') return auth;
-
-  const captureAmount = captureAmountCents ?? auth.amount_cents;
-  if (captureAmount > auth.amount_cents) {
-    return { error: `captureAmountCents (${captureAmount}) cannot exceed the authorized amount (${auth.amount_cents})` };
-  }
-
-  const holdAccountId = getSystemAccountId('Card Holds');
-  const releaseAmount = auth.amount_cents - captureAmount;
-
-  return settleOpenRecord<AuthorizationRow>({
-    table: 'card_authorizations',
-    id: authorizationId,
-    openStatus: 'authorized',
-    idempotencyKey: `${auth.idempotency_key}:capture`,
-    description: `Card authorization ${auth.id} captured`,
-    entries: [
-      { account_id: holdAccountId, amount_cents: -auth.amount_cents },
-      { account_id: getSystemAccountId('Card Network Settlement'), amount_cents: captureAmount },
-      ...(releaseAmount > 0 ? [{ account_id: auth.account_id, amount_cents: releaseAmount }] : []),
-    ],
-    updateFields: {
-      status: 'captured',
-      captured_amount_cents: captureAmount,
-      settled_at: new Date().toISOString(),
-    },
-  });
+  return settleAuthorization(authorizationId, 'capture', captureAmountCents);
 }
 
-// Idempotent for the same reason as captureAuthorization above.
-export async function reverseAuthorization(authorizationId: string): Promise<AuthorizationRow | null | { error: string }> {
-  const { data: auth, error: fetchError } = await supabase
-    .from('card_authorizations')
-    .select('id, idempotency_key, card_id, account_id, amount_cents, status')
-    .eq('id', authorizationId)
-    .maybeSingle<AuthorizationRow>();
-  if (fetchError) return { error: fetchError.message };
-  if (!auth) return null;
-  if (auth.status !== 'authorized') return auth;
-
-  const holdAccountId = getSystemAccountId('Card Holds');
-
-  return settleOpenRecord<AuthorizationRow>({
-    table: 'card_authorizations',
-    id: authorizationId,
-    openStatus: 'authorized',
-    idempotencyKey: `${auth.idempotency_key}:reverse`,
-    description: `Card authorization ${auth.id} reversed`,
-    entries: [
-      { account_id: holdAccountId, amount_cents: -auth.amount_cents },
-      { account_id: auth.account_id, amount_cents: auth.amount_cents },
-    ],
-    updateFields: {
-      status: 'reversed',
-      settled_at: new Date().toISOString(),
-    },
-  });
+export function reverseAuthorization(authorizationId: string): Promise<AuthorizationRow | null | { error: string }> {
+  return settleAuthorization(authorizationId, 'reverse');
 }
