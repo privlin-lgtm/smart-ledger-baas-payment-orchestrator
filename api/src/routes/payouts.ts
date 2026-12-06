@@ -4,6 +4,7 @@ import { createPayoutSchema, payoutWebhookSchema } from '../schemas.js';
 import { getSystemAccountId } from '../lib/systemAccounts.js';
 import { applyPayoutOutcome, scheduleSimulatedSettlement } from '../lib/payoutSettlement.js';
 import { parsePagination } from '../lib/pagination.js';
+import { holdIdempotencyKey, isUniqueViolation, legacyHoldIdempotencyKey, rpcErrorStatus } from '../lib/idempotency.js';
 
 export async function payoutRoutes(app: FastifyInstance) {
   // Requests a payout: holds the funds immediately (source account -> Payouts Clearing,
@@ -20,7 +21,12 @@ export async function payoutRoutes(app: FastifyInstance) {
       .eq('idempotency_key', idempotencyKey)
       .maybeSingle();
     if (existingError) return reply.code(500).send({ error: existingError.message });
-    if (existing) return reply.code(200).send(existing);
+    // A replay must be the same request; a reused key with a different payout is a conflict.
+    const replayOf = (row: { account_id: string; amount_cents: number | string }) =>
+      row.account_id !== accountId || Number(row.amount_cents) !== amountCents
+        ? reply.code(409).send({ error: 'idempotency_key_conflict: key was already used for a different payout' })
+        : reply.code(200).send(row);
+    if (existing) return replayOf(existing);
 
     const { data: account, error: accountError } = await supabase
       .from('accounts')
@@ -36,14 +42,15 @@ export async function payoutRoutes(app: FastifyInstance) {
     // here would leave open under concurrent requests.
     const clearingAccountId = getSystemAccountId('Payouts Clearing');
     const { data: holdTransactionId, error: rpcError } = await supabase.rpc('post_guarded_debit', {
-      p_idempotency_key: `${idempotencyKey}:hold`,
+      p_idempotency_key: holdIdempotencyKey('payout', idempotencyKey),
       p_description: description ?? `Payout hold for ${accountId}`,
       p_debit_account_id: accountId,
       p_credit_account_id: clearingAccountId,
       p_amount_cents: amountCents,
+      p_legacy_key: legacyHoldIdempotencyKey(idempotencyKey),
     });
     if (rpcError) {
-      const status = rpcError.message.includes('insufficient_funds') ? 400 : 422;
+      const status = rpcError.message.includes('insufficient_funds') ? 400 : rpcErrorStatus(rpcError.message, 422);
       return reply.code(status).send({ error: rpcError.message });
     }
 
@@ -57,7 +64,19 @@ export async function payoutRoutes(app: FastifyInstance) {
       })
       .select()
       .single();
-    if (insertError) return reply.code(500).send({ error: insertError.message });
+    if (insertError) {
+      // A concurrent identical request inserted the payout first; both share one hold.
+      if (isUniqueViolation(insertError)) {
+        const { data: winner, error: winnerError } = await supabase
+          .from('payouts')
+          .select('*')
+          .eq('idempotency_key', idempotencyKey)
+          .single();
+        if (winnerError) return reply.code(500).send({ error: winnerError.message });
+        return replayOf(winner);
+      }
+      return reply.code(500).send({ error: insertError.message });
+    }
 
     scheduleSimulatedSettlement(payout.id);
 

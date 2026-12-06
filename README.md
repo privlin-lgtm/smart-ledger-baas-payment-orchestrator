@@ -20,7 +20,9 @@ would sit on top of.
   - `post_transaction(...)` — a `SECURITY INVOKER`, search-path-pinned Postgres
     function that posts a transaction's entries atomically, validates the
     zero-sum invariant, and returns the existing transaction id on a replayed
-    idempotency key instead of double-posting.
+    idempotency key instead of double-posting. A replay only counts if its
+    ledger entries are identical; reusing a key for a different posting raises
+    `idempotency_key_conflict` (the API answers `409`).
   - `accounts.balance_cents` — maintained by a trigger on every `ledger_entries`
     insert (`account_balances` just reads it) rather than aggregating the whole
     ledger on every read.
@@ -31,6 +33,11 @@ would sit on top of.
     against the same account can't both read the same starting balance and
     both post — the second waits for the first to commit, then sees the
     updated balance.
+  - `settle_payout(...)` / `settle_card_authorization(...)` — lock the payout
+    or authorization row (`SELECT ... FOR UPDATE`), check it is still open,
+    post the settlement and update the row in one database transaction. A
+    concurrent settle + fail (or capture + reverse) can't both post: the second
+    caller waits, sees the terminal status and posts nothing.
   - `payouts` — the operational lifecycle of a simulated payout to an external
     bank rail (`processing` → `settled` | `failed`). Unlike the ledger this row
     is mutable (status advances as the simulated processor "calls back"), but
@@ -49,7 +56,8 @@ would sit on top of.
     rather than an async callback.
   - Four seeded `system`-type accounts — `Payouts Clearing`, `External Bank
     Rail`, `Card Holds`, `Card Network Settlement` — are the ledger-internal
-    rails money moves through; they're excluded from manual split payments.
+    rails money moves through; the API rejects (`400`) a split payment that
+    names one as its source or a recipient.
   - RLS is enabled on every table with **no policies**, so `anon`/`authenticated`
     have zero access by default — all reads/writes are mediated by the API below.
 
@@ -176,7 +184,13 @@ cursor pagination.
 ```
 
 Retrying the same `idempotencyKey` returns the original transaction instead of
-posting a duplicate.
+posting a duplicate; retrying it with different amounts or accounts returns
+`409`. The same holds for payouts and card authorizations: a retry returns the
+original record, and a different request under a used key is a `409`.
+Idempotency keys may not start with `payout:` or `card-auth:`, which are
+reserved for the keys the API derives from yours (`payout:<key>:hold`,
+`card-auth:<key>:capture` and so on), so a key you choose can never collide
+with one of them.
 
 `POST /api/payouts` body:
 
@@ -252,20 +266,6 @@ Deliberate scope cuts for this MVP, not oversights:
   (`supabase start`), in CI and locally, never the demo or production project.
   See [`api/test/README.md`](api/test/README.md).
 
-<!-- yanshuf-secrets -->
-## Local secrets
+## Licence
 
-These files are gitignored and exist in no clone. Fetch them before running this project:
-
-- `api\.env`
-- `web\.env`
-
-**Where:** `G:\My Drive\Secrets Vault (ENCRYPTED)\` - take the most recent
-`yanshuf-secrets-YYYY-MM-DD.7z`. AES-256 with encrypted headers; the password is in
-my password manager. There is no recovery path without it.
-
-A second copy lives at `C:\Users\privlin\secrets-backup\` on the primary machine.
-
-Extract over the repo root preserving paths. `_RESTORE-README.txt` inside the archive
-lists every file it holds with SHA256s, so you can confirm what you restored.
-
+All rights reserved, with one exception: you may read, clone, build and run this code to evaluate the work, in a non-production environment with test data only. Provided as is, without warranty. See [LICENSE](LICENSE) for the exact terms.

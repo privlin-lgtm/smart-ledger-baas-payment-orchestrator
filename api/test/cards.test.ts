@@ -1,16 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { authHeaders, createAccount, fundAccount, getApp, uniqueKey } from './helpers.js';
-
-async function issueCard(app: FastifyInstance, accountId: string, spendLimitCents?: number) {
-  const res = await app.inject({
-    method: 'POST',
-    url: '/api/cards',
-    headers: authHeaders(),
-    payload: { idempotencyKey: uniqueKey('card'), accountId, spendLimitCents },
-  });
-  return res.json();
-}
+import { authHeaders, createAccount, fundAccount, getApp, issueCard, uniqueKey } from './helpers.js';
 
 describe('card authorizations', () => {
   let app: FastifyInstance;

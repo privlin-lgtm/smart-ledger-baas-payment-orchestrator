@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DERIVED_KEY_OPERATIONS } from './lib/idempotency.js';
 
 // IDs use z.guid() rather than z.uuid(): zod 4's z.uuid() enforces RFC 9562 version/variant
 // bits, while zod 3's .uuid() (and Postgres's uuid type) accept any 8-4-4-4-12 hex string.
@@ -7,6 +8,18 @@ import { z } from 'zod';
 // ever reaching the ledger without constraining any plausible real transaction.
 const MAX_AMOUNT_CENTS = 100_000_000_00;
 const amountCentsSchema = z.number().int().positive().max(MAX_AMOUNT_CENTS);
+
+// Keys starting with an operation prefix ('payout:', 'card-auth:') are reserved for the keys
+// the API derives from a caller key (see lib/idempotency.ts), so a caller-chosen key can
+// never collide with one of them.
+const reservedKeyPrefix = new RegExp(`^(${DERIVED_KEY_OPERATIONS.join('|')}):`);
+const idempotencyKeySchema = z
+  .string()
+  .min(1)
+  .max(200)
+  .refine((key) => !reservedKeyPrefix.test(key), {
+    message: `idempotencyKey may not start with ${DERIVED_KEY_OPERATIONS.map((op) => `"${op}:"`).join(' or ')} (reserved for derived keys)`,
+  });
 
 export const createAccountSchema = z.object({
   name: z.string().min(1).max(200),
@@ -20,7 +33,7 @@ export const splitSchema = z.object({
 });
 
 export const splitPaymentSchema = z.object({
-  idempotencyKey: z.string().min(1).max(200),
+  idempotencyKey: idempotencyKeySchema,
   description: z.string().max(500).optional(),
   sourceAccountId: z.guid(),
   amountCents: amountCentsSchema,
@@ -28,7 +41,7 @@ export const splitPaymentSchema = z.object({
 });
 
 export const createPayoutSchema = z.object({
-  idempotencyKey: z.string().min(1).max(200),
+  idempotencyKey: idempotencyKeySchema,
   accountId: z.guid(),
   amountCents: amountCentsSchema,
   description: z.string().max(500).optional(),
@@ -40,13 +53,13 @@ export const payoutWebhookSchema = z.object({
 });
 
 export const issueCardSchema = z.object({
-  idempotencyKey: z.string().min(1).max(200),
+  idempotencyKey: idempotencyKeySchema,
   accountId: z.guid(),
   spendLimitCents: amountCentsSchema.optional(),
 });
 
 export const authorizeCardSchema = z.object({
-  idempotencyKey: z.string().min(1).max(200),
+  idempotencyKey: idempotencyKeySchema,
   amountCents: amountCentsSchema,
   merchant: z.string().min(1).max(200),
 });
