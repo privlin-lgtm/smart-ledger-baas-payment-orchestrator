@@ -21,13 +21,12 @@ export async function payoutRoutes(app: FastifyInstance) {
       .eq('idempotency_key', idempotencyKey)
       .maybeSingle();
     if (existingError) return reply.code(500).send({ error: existingError.message });
-    if (existing) {
-      // A replay must be the same request; a reused key with a different payout is a conflict.
-      if (existing.account_id !== accountId || Number(existing.amount_cents) !== amountCents) {
-        return reply.code(409).send({ error: 'idempotency_key_conflict: key was already used for a different payout' });
-      }
-      return reply.code(200).send(existing);
-    }
+    // A replay must be the same request; a reused key with a different payout is a conflict.
+    const replayOf = (row: { account_id: string; amount_cents: number | string }) =>
+      row.account_id !== accountId || Number(row.amount_cents) !== amountCents
+        ? reply.code(409).send({ error: 'idempotency_key_conflict: key was already used for a different payout' })
+        : reply.code(200).send(row);
+    if (existing) return replayOf(existing);
 
     const { data: account, error: accountError } = await supabase
       .from('accounts')
@@ -74,7 +73,7 @@ export async function payoutRoutes(app: FastifyInstance) {
           .eq('idempotency_key', idempotencyKey)
           .single();
         if (winnerError) return reply.code(500).send({ error: winnerError.message });
-        return reply.code(200).send(winner);
+        return replayOf(winner);
       }
       return reply.code(500).send({ error: insertError.message });
     }
