@@ -174,22 +174,47 @@ describe('idempotency key namespaces', () => {
     expect(await balanceOf(app, account.id)).toBe(5000);
   });
 
-  it('rejects a caller key containing ":" (reserved for derived ledger keys)', async () => {
+  it('rejects a caller key in a reserved namespace, but accepts other keys with ":"', async () => {
     const funder = await createAccount(app, 'business');
     const recipient = await createAccount(app, 'supplier');
+    const split = (idempotencyKey: string) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/payments/split',
+        headers: authHeaders(),
+        payload: { idempotencyKey, sourceAccountId: funder.id, amountCents: 100, splits: [{ accountId: recipient.id, amountCents: 100 }] },
+      });
 
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/payments/split',
-      headers: authHeaders(),
-      payload: {
-        idempotencyKey: `${uniqueKey('colon')}:hold`,
-        sourceAccountId: funder.id,
-        amountCents: 100,
-        splits: [{ accountId: recipient.id, amountCents: 100 }],
-      },
-    });
-    expect(res.statusCode).toBe(400);
+    expect((await split(`payout:${uniqueKey('reserved')}:hold`)).statusCode).toBe(400);
+    expect((await split(`card-auth:${uniqueKey('reserved')}:hold`)).statusCode).toBe(400);
+    expect((await split(`order:${uniqueKey('colon-ok')}`)).statusCode).toBe(201);
+  });
+
+  it('a payout or card authorization replayed with a different request is refused with 409', async () => {
+    const account = await createAccount(app, 'supplier');
+    await fundAccount(app, account.id, 10000);
+    const card = await issueCard(app, account.id);
+    const payoutKey = uniqueKey('payout-replay');
+    const authKey = uniqueKey('auth-replay');
+
+    const payout = (amountCents: number) =>
+      app.inject({ method: 'POST', url: '/api/payouts', headers: authHeaders(), payload: { idempotencyKey: payoutKey, accountId: account.id, amountCents } });
+    expect((await payout(1000)).statusCode).toBe(201);
+    expect((await payout(1000)).statusCode).toBe(200);
+    expect((await payout(2000)).statusCode).toBe(409);
+
+    const authorize = (amountCents: number) =>
+      app.inject({
+        method: 'POST',
+        url: `/api/cards/${card.id}/authorize`,
+        headers: authHeaders(),
+        payload: { idempotencyKey: authKey, amountCents, merchant: 'Replay Store' },
+      });
+    expect((await authorize(500)).statusCode).toBe(201);
+    expect((await authorize(500)).statusCode).toBe(200);
+    expect((await authorize(900)).statusCode).toBe(409);
+
+    expect(await balanceOf(app, account.id)).toBe(8500);
   });
 
   it('a split payment replayed with the same key but a different amount is refused with 409', async () => {
@@ -212,6 +237,22 @@ describe('idempotency key namespaces', () => {
     const different = await app.inject({ method: 'POST', url: '/api/payments/split', headers: authHeaders(), payload: body(900) });
     expect(different.statusCode).toBe(409);
     expect(await balanceOf(app, recipient.id)).toBe(500);
+  });
+
+  it('post_transaction treats a replay in a different currency as a conflict', async () => {
+    const funder = await createAccount(app, 'business');
+    const recipient = await createAccount(app, 'supplier');
+    const key = uniqueKey('currency');
+    const entries = (currency: string) => [
+      { account_id: funder.id, amount_cents: -300, currency },
+      { account_id: recipient.id, amount_cents: 300, currency },
+    ];
+    const first = await supabase.rpc('post_transaction', { p_idempotency_key: key, p_description: 'usd', p_entries: entries('USD') });
+    expect(first.error).toBeNull();
+    const again = await supabase.rpc('post_transaction', { p_idempotency_key: key, p_description: 'usd', p_entries: entries('USD') });
+    expect(again.data).toBe(first.data);
+    const eur = await supabase.rpc('post_transaction', { p_idempotency_key: key, p_description: 'eur', p_entries: entries('EUR') });
+    expect(eur.error?.message).toMatch(/idempotency_key_conflict/);
   });
 
   it('post_guarded_debit refuses to reuse a key that belongs to a different transaction', async () => {
@@ -312,5 +353,154 @@ describe('split payments and system accounts', () => {
     });
     expect(res.statusCode).toBe(400);
     expect(await balanceOf(app, funder.id)).toBe(0);
+  });
+});
+
+describe('same-key requests arriving together', () => {
+  let app: FastifyInstance;
+
+  beforeAll(async () => {
+    app = await getApp();
+  });
+
+  it('two identical split payments get the same transaction, posted once', async () => {
+    const funder = await createAccount(app, 'business');
+    const recipient = await createAccount(app, 'supplier');
+    const payload = {
+      idempotencyKey: uniqueKey('same-split'),
+      sourceAccountId: funder.id,
+      amountCents: 400,
+      splits: [{ accountId: recipient.id, amountCents: 400 }],
+    };
+    const [a, b] = await Promise.all([
+      app.inject({ method: 'POST', url: '/api/payments/split', headers: authHeaders(), payload }),
+      app.inject({ method: 'POST', url: '/api/payments/split', headers: authHeaders(), payload }),
+    ]);
+    expect([a.statusCode, b.statusCode]).toEqual([201, 201]);
+    expect(a.json().transactionId).toBe(b.json().transactionId);
+    expect(await balanceOf(app, recipient.id)).toBe(400);
+  });
+
+  it('two identical payouts that only fit once both return the one payout', async () => {
+    const account = await createAccount(app, 'supplier');
+    await fundAccount(app, account.id, 1000);
+    const payload = { idempotencyKey: uniqueKey('same-payout'), accountId: account.id, amountCents: 800 };
+    const [a, b] = await Promise.all([
+      app.inject({ method: 'POST', url: '/api/payouts', headers: authHeaders(), payload }),
+      app.inject({ method: 'POST', url: '/api/payouts', headers: authHeaders(), payload }),
+    ]);
+    expect([a.statusCode, b.statusCode].sort()).toEqual([200, 201]);
+    expect(a.json().id).toBe(b.json().id);
+    expect(await balanceOf(app, account.id)).toBe(200);
+  });
+
+  it('two identical card authorizations that only fit once both return the one authorization', async () => {
+    const account = await createAccount(app, 'supplier');
+    await fundAccount(app, account.id, 1000);
+    const card = await issueCard(app, account.id);
+    const payload = { idempotencyKey: uniqueKey('same-auth'), amountCents: 800, merchant: 'Twice Store' };
+    const [a, b] = await Promise.all([
+      app.inject({ method: 'POST', url: `/api/cards/${card.id}/authorize`, headers: authHeaders(), payload }),
+      app.inject({ method: 'POST', url: `/api/cards/${card.id}/authorize`, headers: authHeaders(), payload }),
+    ]);
+    expect([a.statusCode, b.statusCode].sort()).toEqual([200, 201]);
+    expect(a.json().id).toBe(b.json().id);
+    expect(a.json().status).toBe('authorized');
+    expect(await balanceOf(app, account.id)).toBe(200);
+  });
+});
+
+describe('records opened before the key change', () => {
+  let app: FastifyInstance;
+
+  beforeAll(async () => {
+    app = await getApp();
+  });
+
+  async function systemId(name: string): Promise<string> {
+    const { data, error } = await supabase.from('accounts').select('id').eq('type', 'system').eq('name', name).single();
+    if (error) throw new Error(error.message);
+    return data.id as string;
+  }
+
+  it('a payout whose old-format settlement was already posted adopts it instead of posting again', async () => {
+    const account = await createAccount(app, 'supplier');
+    await fundAccount(app, account.id, 5000);
+    const key = uniqueKey('legacy-payout');
+    const create = await app.inject({ method: 'POST', url: '/api/payouts', headers: authHeaders(), payload: { idempotencyKey: key, accountId: account.id, amountCents: 2000 } });
+    expect(create.statusCode).toBe(201);
+
+    // The old code posted '<key>:settle' and then failed to update the payout row.
+    const legacy = await supabase.rpc('post_transaction', {
+      p_idempotency_key: `${key}:settle`,
+      p_description: 'legacy settle',
+      p_entries: [
+        { account_id: await systemId('Payouts Clearing'), amount_cents: -2000 },
+        { account_id: await systemId('External Bank Rail'), amount_cents: 2000 },
+      ],
+    });
+    expect(legacy.error).toBeNull();
+
+    const late = await app.inject({
+      method: 'POST',
+      url: `/api/payouts/${create.json().id}/webhook`,
+      headers: authHeaders(),
+      payload: { status: 'failed', failureReason: 'late' },
+    });
+    expect(late.json().status).toBe('settled'); // the money already left; the record follows it
+    expect(late.json().settlement_transaction_id).toBe(legacy.data);
+    expect(await balanceOf(app, account.id)).toBe(3000);
+  });
+
+  it('a card authorization whose old-format capture was already posted adopts it', async () => {
+    const account = await createAccount(app, 'supplier');
+    await fundAccount(app, account.id, 5000);
+    const card = await issueCard(app, account.id);
+    const key = uniqueKey('legacy-auth');
+    const auth = await app.inject({
+      method: 'POST',
+      url: `/api/cards/${card.id}/authorize`,
+      headers: authHeaders(),
+      payload: { idempotencyKey: key, amountCents: 1000, merchant: 'Legacy Store' },
+    });
+    expect(auth.json().status).toBe('authorized');
+
+    const legacy = await supabase.rpc('post_transaction', {
+      p_idempotency_key: `${key}:capture`,
+      p_description: 'legacy partial capture',
+      p_entries: [
+        { account_id: await systemId('Card Holds'), amount_cents: -1000 },
+        { account_id: await systemId('Card Network Settlement'), amount_cents: 600 },
+        { account_id: account.id, amount_cents: 400 },
+      ],
+    });
+    expect(legacy.error).toBeNull();
+
+    const reverse = await app.inject({ method: 'POST', url: `/api/cards/authorizations/${auth.json().id}/reverse`, headers: authHeaders() });
+    expect(reverse.json().status).toBe('captured');
+    expect(Number(reverse.json().captured_amount_cents)).toBe(600);
+    expect(reverse.json().settlement_transaction_id).toBe(legacy.data);
+    expect(await balanceOf(app, account.id)).toBe(4400);
+  });
+
+  it('retrying a payout whose old-format hold was posted reuses that hold', async () => {
+    const account = await createAccount(app, 'supplier');
+    await fundAccount(app, account.id, 5000);
+    const key = uniqueKey('legacy-hold');
+
+    // The old code posted '<key>:hold' and then failed to insert the payout row.
+    const legacy = await supabase.rpc('post_guarded_debit', {
+      p_idempotency_key: `${key}:hold`,
+      p_description: 'legacy hold',
+      p_debit_account_id: account.id,
+      p_credit_account_id: await systemId('Payouts Clearing'),
+      p_amount_cents: 3000,
+    });
+    expect(legacy.error).toBeNull();
+
+    const retry = await app.inject({ method: 'POST', url: '/api/payouts', headers: authHeaders(), payload: { idempotencyKey: key, accountId: account.id, amountCents: 3000 } });
+    expect(retry.statusCode).toBe(201);
+    expect(retry.json().hold_transaction_id).toBe(legacy.data);
+    expect(await balanceOf(app, account.id)).toBe(2000);
   });
 });

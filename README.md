@@ -185,9 +185,12 @@ cursor pagination.
 
 Retrying the same `idempotencyKey` returns the original transaction instead of
 posting a duplicate; retrying it with different amounts or accounts returns
-`409`. Idempotency keys may not contain `:`, which is reserved for the keys
-the API derives from yours (`payout:<key>:hold`, `card-auth:<key>:capture`
-and so on), so a key you choose can never collide with one of them.
+`409`. The same holds for payouts and card authorizations: a retry returns the
+original record, and a different request under a used key is a `409`.
+Idempotency keys may not start with `payout:` or `card-auth:`, which are
+reserved for the keys the API derives from yours (`payout:<key>:hold`,
+`card-auth:<key>:capture` and so on), so a key you choose can never collide
+with one of them.
 
 `POST /api/payouts` body:
 

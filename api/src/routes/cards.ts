@@ -132,7 +132,7 @@ export async function cardRoutes(app: FastifyInstance) {
 
     const result = await captureAuthorization(id, parsed.data.captureAmountCents);
     if (result === null) return reply.code(404).send({ error: 'authorization not found' });
-    if ('error' in result) return reply.code(422).send({ error: result.error });
+    if ('error' in result) return reply.code(result.status).send({ error: result.error });
     return result;
   });
 
@@ -141,7 +141,7 @@ export async function cardRoutes(app: FastifyInstance) {
     const { id } = req.params as { id: string };
     const result = await reverseAuthorization(id);
     if (result === null) return reply.code(404).send({ error: 'authorization not found' });
-    if ('error' in result) return reply.code(422).send({ error: result.error });
+    if ('error' in result) return reply.code(result.status).send({ error: result.error });
     return result;
   });
 }

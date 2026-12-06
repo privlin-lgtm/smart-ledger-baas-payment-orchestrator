@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DERIVED_KEY_OPERATIONS } from './lib/idempotency.js';
 
 // IDs use z.guid() rather than z.uuid(): zod 4's z.uuid() enforces RFC 9562 version/variant
 // bits, while zod 3's .uuid() (and Postgres's uuid type) accept any 8-4-4-4-12 hex string.
@@ -8,13 +9,17 @@ import { z } from 'zod';
 const MAX_AMOUNT_CENTS = 100_000_000_00;
 const amountCentsSchema = z.number().int().positive().max(MAX_AMOUNT_CENTS);
 
-// ':' is reserved for the keys the API derives from a caller key (see lib/idempotency.ts),
-// so a caller-chosen key can never collide with one of them.
+// Keys starting with an operation prefix ('payout:', 'card-auth:') are reserved for the keys
+// the API derives from a caller key (see lib/idempotency.ts), so a caller-chosen key can
+// never collide with one of them.
+const reservedKeyPrefix = new RegExp(`^(${DERIVED_KEY_OPERATIONS.join('|')}):`);
 const idempotencyKeySchema = z
   .string()
   .min(1)
   .max(200)
-  .regex(/^[^:]+$/, { message: 'idempotencyKey may not contain ":" (reserved for derived keys)' });
+  .refine((key) => !reservedKeyPrefix.test(key), {
+    message: `idempotencyKey may not start with ${DERIVED_KEY_OPERATIONS.map((op) => `"${op}:"`).join(' or ')} (reserved for derived keys)`,
+  });
 
 export const createAccountSchema = z.object({
   name: z.string().min(1).max(200),
