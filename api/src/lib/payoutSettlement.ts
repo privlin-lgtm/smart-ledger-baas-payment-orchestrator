@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { supabase } from '../supabase.js';
 
 const SETTLEMENT_DELAY_MS_MIN = Number(process.env.PAYOUT_SETTLEMENT_DELAY_MS_MIN ?? 3000);
@@ -14,7 +13,6 @@ const SIMULATED_FAILURE_REASONS = [
 
 interface PayoutRow {
   id: string;
-  idempotency_key: string;
   account_id: string;
   amount_cents: number;
   status: 'processing' | 'settled' | 'failed';
@@ -54,8 +52,7 @@ export async function applyPayoutOutcome(payoutId: string, outcome: PayoutOutcom
     .rpc('settle_payout', {
       p_payout_id: payoutId,
       p_outcome: outcome.status,
-      p_failure_reason: outcome.status === 'failed' ? (outcome.failureReason ?? 'unknown') : null,
-      p_external_reference: outcome.status === 'settled' ? `sim_${randomUUID()}` : null,
+      p_failure_reason: outcome.failureReason ?? null,
     })
     .maybeSingle<PayoutRow>();
   if (error) throw new Error(error.message);

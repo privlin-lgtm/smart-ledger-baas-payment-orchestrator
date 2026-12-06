@@ -53,3 +53,20 @@ export async function fundAccount(app: FastifyInstance, accountId: string, amoun
   if (res.statusCode !== 201) throw new Error(`fundAccount failed: ${res.statusCode} ${res.body}`);
   return res.json();
 }
+
+export async function issueCard(app: FastifyInstance, accountId: string, spendLimitCents?: number) {
+  const res = await app.inject({
+    method: 'POST',
+    url: '/api/cards',
+    headers: authHeaders(),
+    payload: { idempotencyKey: uniqueKey('card'), accountId, spendLimitCents },
+  });
+  if (res.statusCode !== 201) throw new Error(`issueCard failed: ${res.statusCode} ${res.body}`);
+  return res.json();
+}
+
+export async function balanceOf(app: FastifyInstance, accountId: string): Promise<number> {
+  const res = await app.inject({ method: 'GET', url: `/api/accounts/${accountId}`, headers: authHeaders() });
+  if (res.statusCode !== 200) throw new Error(`balanceOf failed: ${res.statusCode} ${res.body}`);
+  return Number(res.json().balance_cents);
+}

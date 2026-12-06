@@ -1,6 +1,6 @@
 import { supabase } from '../supabase.js';
 import { getSystemAccountId } from './systemAccounts.js';
-import { holdIdempotencyKey } from './idempotency.js';
+import { holdIdempotencyKey, rpcErrorStatus } from './idempotency.js';
 
 export function generateSimulatedCardDetails() {
   const now = new Date();
@@ -20,7 +20,6 @@ interface CardRow {
 
 interface AuthorizationRow {
   id: string;
-  idempotency_key: string;
   card_id: string;
   account_id: string;
   amount_cents: number;
@@ -87,8 +86,7 @@ export async function authorizeCard(
   });
   if (rpcError) {
     if (rpcError.message.includes('insufficient_funds')) return decline('insufficient_funds');
-    if (rpcError.message.includes('idempotency_key_conflict')) return { error: rpcError.message, status: 409 };
-    return { error: rpcError.message, status: 422 };
+    return { error: rpcError.message, status: rpcErrorStatus(rpcError.message, 422) };
   }
 
   const { data: authorization, error: insertError } = await supabase

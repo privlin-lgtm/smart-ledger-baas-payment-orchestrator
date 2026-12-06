@@ -33,6 +33,11 @@ export async function loadSystemAccounts(): Promise<void> {
   ) as Record<SystemAccountName, string>;
 }
 
+export function isSystemAccountId(id: string): boolean {
+  if (!systemAccountIds) throw new Error('system accounts not loaded — call loadSystemAccounts() at startup');
+  return Object.values(systemAccountIds).includes(id);
+}
+
 export function getSystemAccountId(name: SystemAccountName): string {
   if (!systemAccountIds) throw new Error('system accounts not loaded — call loadSystemAccounts() at startup');
   return systemAccountIds[name];

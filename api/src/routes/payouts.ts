@@ -4,7 +4,7 @@ import { createPayoutSchema, payoutWebhookSchema } from '../schemas.js';
 import { getSystemAccountId } from '../lib/systemAccounts.js';
 import { applyPayoutOutcome, scheduleSimulatedSettlement } from '../lib/payoutSettlement.js';
 import { parsePagination } from '../lib/pagination.js';
-import { holdIdempotencyKey } from '../lib/idempotency.js';
+import { holdIdempotencyKey, rpcErrorStatus } from '../lib/idempotency.js';
 
 export async function payoutRoutes(app: FastifyInstance) {
   // Requests a payout: holds the funds immediately (source account -> Payouts Clearing,
@@ -44,11 +44,7 @@ export async function payoutRoutes(app: FastifyInstance) {
       p_amount_cents: amountCents,
     });
     if (rpcError) {
-      const status = rpcError.message.includes('insufficient_funds')
-        ? 400
-        : rpcError.message.includes('idempotency_key_conflict')
-          ? 409
-          : 422;
+      const status = rpcError.message.includes('insufficient_funds') ? 400 : rpcErrorStatus(rpcError.message, 422);
       return reply.code(status).send({ error: rpcError.message });
     }
 

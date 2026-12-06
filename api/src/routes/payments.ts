@@ -1,6 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { supabase } from '../supabase.js';
 import { splitPaymentSchema } from '../schemas.js';
+import { isSystemAccountId } from '../lib/systemAccounts.js';
+import { rpcErrorStatus } from '../lib/idempotency.js';
 
 export async function paymentRoutes(app: FastifyInstance) {
   // Posts a single split payment as one balanced, atomic ledger transaction:
@@ -21,18 +23,8 @@ export async function paymentRoutes(app: FastifyInstance) {
 
     // System accounts (clearing/settlement rails) only move through payouts and card flows;
     // a manual split must never debit or credit them, or the rails stop balancing.
-    const accountIds = [...new Set([sourceAccountId, ...splits.map((s) => s.accountId)])];
-    const { data: accounts, error: accountsError } = await supabase
-      .from('accounts')
-      .select('id, type')
-      .in('id', accountIds);
-    if (accountsError) return reply.code(500).send({ error: accountsError.message });
-    const found = new Map((accounts ?? []).map((a) => [a.id as string, a.type as string]));
-    const missing = accountIds.filter((id) => !found.has(id));
-    if (missing.length > 0) {
-      return reply.code(400).send({ error: `account not found: ${missing.join(', ')}` });
-    }
-    const system = accountIds.filter((id) => found.get(id) === 'system');
+    const accountIds = [sourceAccountId, ...splits.map((s) => s.accountId)];
+    const system = [...new Set(accountIds.filter(isSystemAccountId))];
     if (system.length > 0) {
       return reply.code(400).send({ error: `system accounts cannot take part in a split payment: ${system.join(', ')}` });
     }
@@ -49,9 +41,11 @@ export async function paymentRoutes(app: FastifyInstance) {
     });
 
     if (error) {
-      // A replayed key only returns the original transaction when the entries are identical.
-      const status = error.message.includes('idempotency_key_conflict') ? 409 : 422;
-      return reply.code(status).send({ error: error.message });
+      // An unknown account fails ledger_entries' foreign key: the caller's mistake, not ours.
+      if (error.message.includes('ledger_entries_account_id_fkey')) {
+        return reply.code(400).send({ error: 'account not found' });
+      }
+      return reply.code(rpcErrorStatus(error.message, 422)).send({ error: error.message });
     }
     return reply.code(201).send({ transactionId });
   });

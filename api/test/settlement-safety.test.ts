@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { supabase } from '../src/supabase.js';
-import { authHeaders, createAccount, fundAccount, getApp, uniqueKey } from './helpers.js';
+import { authHeaders, balanceOf, createAccount, fundAccount, getApp, issueCard, uniqueKey } from './helpers.js';
 
 // Regression tests for the 6 Dec 2026 code-health review's top findings:
 //  1. a concurrent capture + reverse (or payout settle + fail) could both post to the ledger,
@@ -12,13 +12,6 @@ import { authHeaders, createAccount, fundAccount, getApp, uniqueKey } from './he
 
 const RACE_ROUNDS = 5;
 
-async function balanceOf(app: FastifyInstance, accountId: string): Promise<number> {
-  const res = await app.inject({ method: 'GET', url: `/api/accounts/${accountId}`, headers: authHeaders() });
-  if (res.statusCode !== 200) throw new Error(`balanceOf failed: ${res.statusCode} ${res.body}`);
-  const body = res.json();
-  return Number(body.balance_cents ?? body.account?.balance_cents);
-}
-
 // Every ledger transaction that belongs to one payout / authorization carries the caller's
 // idempotency key somewhere in its own key (hold, settle, fail, capture, reverse).
 async function transactionsFor(callerKey: string): Promise<string[]> {
@@ -28,17 +21,6 @@ async function transactionsFor(callerKey: string): Promise<string[]> {
     .like('idempotency_key', `%${callerKey}%`);
   if (error) throw new Error(error.message);
   return (data ?? []).map((t) => t.idempotency_key as string);
-}
-
-async function issueCard(app: FastifyInstance, accountId: string) {
-  const res = await app.inject({
-    method: 'POST',
-    url: '/api/cards',
-    headers: authHeaders(),
-    payload: { idempotencyKey: uniqueKey('card'), accountId },
-  });
-  if (res.statusCode !== 201) throw new Error(`issueCard failed: ${res.statusCode} ${res.body}`);
-  return res.json();
 }
 
 describe('settlement races', () => {
