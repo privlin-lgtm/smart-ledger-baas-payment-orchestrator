@@ -5,7 +5,7 @@ Integration tests that drive the real Fastify app via `app.inject()` (no port bo
 (`createAccount`/`fundAccount` in `helpers.ts`), so tests don't interfere with each other's
 balances. But every account, transaction and ledger entry they create is real and, by the
 ledger's own append-only design, **permanently unremovable**. That's why the tests run against a
-throwaway **local Supabase stack**, never the demo or production project.
+throwaway **local Supabase stack**, never a production project.
 
 ## Running locally with `supabase start`
 

@@ -1,5 +1,7 @@
 # Moving smart-ledger to its own Supabase project
 
+> **Done in November 2026.** Kept as a record; the text below describes the setup before the move.
+
 smart-ledger's six tables (`accounts`, `transactions`, `ledger_entries`,
 `payouts`, `cards`, `card_authorizations`) currently live in a shared Supabase
 project that also holds another app's tables. This runbook moves them into a

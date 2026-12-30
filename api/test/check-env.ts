@@ -3,7 +3,7 @@ import { loadTestEnv, TestEnvError } from './env-guard.js';
 
 try {
   loadTestEnv();
-  console.log('Test env OK: using a non-demo Supabase project.');
+  console.log('Test env OK: not a blocked production project.');
 } catch (err) {
   if (err instanceof TestEnvError) {
     console.error(err.message);

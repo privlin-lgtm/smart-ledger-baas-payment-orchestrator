@@ -1,7 +1,7 @@
 import { loadTestEnv } from './env-guard.js';
 
 // Load api/.env.test (never api/.env) and refuse to continue if it's missing or points at
-// the demo project. This must run before anything imports src/supabase.ts.
+// a blocked production project. This must run before anything imports src/supabase.ts.
 loadTestEnv();
 
 process.env.NODE_ENV = 'test';
