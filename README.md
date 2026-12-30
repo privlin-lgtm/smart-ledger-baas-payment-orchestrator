@@ -263,7 +263,7 @@ Deliberate scope cuts for this MVP, not oversights:
   credit to the platform) — this is a modeling choice, not a gap in the same
   bug class as the one the guard fixes.
 - **The test suite runs against a throwaway local Supabase stack**
-  (`supabase start`), in CI and locally, never the demo or production project.
+  (`supabase start`), in CI and locally, never a production project.
   See [`api/test/README.md`](api/test/README.md).
 
 ## Licence

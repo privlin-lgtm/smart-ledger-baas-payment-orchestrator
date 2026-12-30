@@ -5,7 +5,7 @@ Integration tests that drive the real Fastify app via `app.inject()` (no port bo
 (`createAccount`/`fundAccount` in `helpers.ts`), so tests don't interfere with each other's
 balances. But every account, transaction and ledger entry they create is real and, by the
 ledger's own append-only design, **permanently unremovable**. That's why the tests run against a
-throwaway **local Supabase stack**, never the demo or production project.
+throwaway **local Supabase stack**, never a production project.
 
 ## Running locally with `supabase start`
 
@@ -43,8 +43,9 @@ push and pull request, with no secrets and no remote Supabase project.
 
 - `api/.env.test` is missing (outside CI);
 - `SUPABASE_URL` or `SUPABASE_SERVICE_ROLE_KEY` is empty;
-- `SUPABASE_URL` contains a blocked project ref (`BLOCKED_SUPABASE_REFS`: the shared demo
-  project `vhkkulfwrvxucmkjeemj` and the smart-ledger production project `xubkyfuknyfjecqzxdpx`);
+- `SUPABASE_URL` contains a blocked project ref (`BLOCKED_SUPABASE_REFS`:
+  `vhkkulfwrvxucmkjeemj`, another app's production database, and `xubkyfuknyfjecqzxdpx`, the
+  smart-ledger production project);
 - `SUPABASE_URL` is the same URL that `api/.env` gives the app.
 
 Values in `api/.env.test` override anything already exported in your shell.

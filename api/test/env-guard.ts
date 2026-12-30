@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { parse } from 'dotenv';
 
 // The integration suite writes permanent, append-only rows to whatever Supabase project it
-// points at. This guard makes sure that is a disposable test project, never the demo or
+// points at. This guard makes sure that is a disposable test project, never a
 // production database. It runs twice: from `npm test`'s pretest hook (one clean refusal
 // before vitest starts) and again from setup.ts (so `npx vitest` can't bypass it).
 
@@ -12,8 +12,9 @@ const apiDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const TEST_ENV_PATH = resolve(apiDir, '.env.test');
 const APP_ENV_PATH = resolve(apiDir, '.env');
 
-// Supabase project refs that tests must never touch. vhkkulfwrvxucmkjeemj is the shared
-// demo project; xubkyfuknyfjecqzxdpx is the dedicated smart-ledger production project.
+// Supabase project refs that tests must never touch. vhkkulfwrvxucmkjeemj is another app's
+// production database (smart-ledger's demo data lived there until November 2026);
+// xubkyfuknyfjecqzxdpx is the dedicated smart-ledger production project.
 export const BLOCKED_SUPABASE_REFS = ['vhkkulfwrvxucmkjeemj', 'xubkyfuknyfjecqzxdpx'];
 
 // Escape hatch for running with the test env already exported in the process instead of
@@ -44,7 +45,7 @@ export function loadTestEnv(env: NodeJS.ProcessEnv = process.env): void {
   const blocked = BLOCKED_SUPABASE_REFS.find((ref) => url.includes(ref));
   if (blocked) {
     throw new TestEnvError(
-      `Refusing to run tests: SUPABASE_URL points at ${blocked}, which is the demo/production project. ` +
+      `Refusing to run tests: SUPABASE_URL points at ${blocked}, which is a production project. ` +
         'Use a disposable test project or branch.',
     );
   }
